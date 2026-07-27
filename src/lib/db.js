@@ -224,6 +224,22 @@ export const db = {
     return error ? error.message : null;
   },
 
+  /* Editar la ficha de un producto: nombre, unidad, mínimo, marca y foto.
+   * El stock NO se toca aquí (para eso está adjustStock, que deja rastro).
+   * La foto solo se reemplaza si mandas una nueva; si no, se queda la que había. */
+  async editProduct({ id, name, unit, minStock, brandId, brandNew, photo }) {
+    const { error } = await supabase.rpc('edit_product', {
+      p_product: id,
+      p_name: name,
+      p_unit: unit || 'uds',
+      p_min: Number(minStock) || 0,
+      p_brand: brandId || null,
+      p_brand_new: brandNew || null,
+      p_photo: photo || null,
+    });
+    return error ? error.message : null;
+  },
+
   async removeProduct(id) {
     const { error } = await supabase.from('products').delete().eq('id', id);
     return error ? error.message : null;
