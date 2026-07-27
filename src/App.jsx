@@ -15,7 +15,7 @@ import {
   Package, ClipboardList, Plus, Minus, Trash2, AlertTriangle,
   Box, ArrowDownToLine, CheckCircle2, Loader2, LogOut, Users, Building2,
   Lock, User as UserIcon, History, MapPin, X, Camera, ShieldAlert, Search, Tag,
-  Bell, BellOff, Euro, TriangleAlert, Download, Ban, SlidersHorizontal
+  Bell, BellOff, Euro, TriangleAlert, Download, Ban, SlidersHorizontal, Pencil
 } from "lucide-react";
 import { db, auth, CONFIG_OK, escucharCambios } from "./lib/db.js";
 import { push } from "./lib/push.js";
@@ -176,6 +176,7 @@ export default function App() {
   const removeUser   = (id) => run(() => db.removeUser(id));
   const receiveStock = (args) => run(() => db.receiveStock(args), true);
   const setPhoto     = (id, photo) => run(() => db.setPhoto(id, photo));
+  const editProduct  = (args) => run(() => db.editProduct(args), true);
   const removeProduct = (id) => run(() => db.removeProduct(id));
   const setTracking  = (id, c, n) => run(() => db.setTracking(id, c, n));
 
@@ -392,7 +393,7 @@ function Gestion(props) {
         {tab === "stock" && <Stock clients={clients} cf={cf} products={products.filter(byClient)} allProducts={products}
           brands={brands} photos={photos} receiveStock={props.receiveStock}
           setPhoto={props.setPhoto} removeProduct={props.removeProduct}
-          adjustStock={props.adjustStock} />}
+          adjustStock={props.adjustStock} editProduct={props.editProduct} />}
         {tab === "historial" && <Historial movements={movements.filter(byClient)} clients={clients} />}
         {tab === "clientes" && <Clientes clients={clients} onAdd={props.addClient} />}
         {tab === "usuarios" && <Usuarios users={users} clients={clients} onAdd={props.addUser}
@@ -744,6 +745,94 @@ function AnularPedido({ o, onCancel, esCliente }) {
  * no cuadre con el almacén no podrías corregirlo, y una app en la que no
  * confías no sirve para nada. Siempre con motivo: un ajuste sin explicación
  * dentro de tres meses es un misterio. */
+/* Editar la ficha de un producto: corregir el nombre, cambiar la foto, ponerle
+ * o quitarle la marca. NO toca el stock: para las cantidades está "Ajustar
+ * stock", que sí deja rastro en el historial. Aquí solo se corrigen datos. */
+function EditarProducto({ p, brands, onEditar, onFoto }) {
+  const [open, setOpen] = useState(false);
+  const marcasCliente = brands.filter((b) => b.clientId === p.clientId);
+
+  // brandSel: "" = sin marca, un id = esa marca, "__nueva" = escribir una nueva
+  const inicial = () => ({
+    name: p.name, unit: p.unit, minStock: String(p.minStock ?? ""),
+    brandSel: p.brandId || "", brandNew: "", photo: null,
+  });
+  const [f, setF] = useState(inicial);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  const abrir = () => { setF(inicial()); setErr(""); setOpen(true); };
+
+  const guardar = async () => {
+    if (!f.name.trim()) return setErr("El producto necesita un nombre");
+    if (f.brandSel === "__nueva" && !f.brandNew.trim()) return setErr("Escribe la marca nueva");
+    setBusy(true);
+    const e = await onEditar({
+      id: p.id, name: f.name.trim(), unit: f.unit, minStock: f.minStock,
+      brandId: f.brandSel === "__nueva" || f.brandSel === "" ? null : f.brandSel,
+      brandNew: f.brandSel === "__nueva" ? f.brandNew.trim() : null,
+      photo: f.photo,  // null si no se ha tocado la foto
+    });
+    setBusy(false);
+    if (e) return setErr(e);
+    setOpen(false);
+  };
+
+  if (!open) {
+    return (
+      <button className="btn btn-out mini" style={{ marginTop: 9 }} onClick={abrir}>
+        <Pencil size={12} /> Editar ficha
+      </button>
+    );
+  }
+  return (
+    <div style={{ marginTop: 9, paddingTop: 9, borderTop: "1px solid var(--line-soft)" }}>
+      <div className="row" style={{ marginBottom: 7 }}>
+        <span className="disp" style={{ fontSize: 14, textTransform: "uppercase", letterSpacing: ".04em" }}>Editar ficha</span>
+        <button onClick={() => setOpen(false)} style={{ border: 0, background: "none", color: "var(--muted)", cursor: "pointer" }}><X size={14} /></button>
+      </div>
+
+      <input className="in" placeholder="Nombre del producto" value={f.name}
+        onChange={(e) => { setF({ ...f, name: e.target.value }); setErr(""); }} />
+
+      <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+        <input className="in" placeholder="Unidad (uds, kg…)" value={f.unit} style={{ flex: 1 }}
+          onChange={(e) => setF({ ...f, unit: e.target.value })} />
+        <input className="in mono" type="number" inputMode="numeric" placeholder="Stock mínimo" value={f.minStock} style={{ flex: 1 }}
+          onChange={(e) => setF({ ...f, minStock: e.target.value })} />
+      </div>
+
+      <select className="sel" style={{ marginTop: 6 }} value={f.brandSel}
+        onChange={(e) => setF({ ...f, brandSel: e.target.value })}>
+        <option value="">Sin marca</option>
+        {marcasCliente.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+        <option value="__nueva">+ Marca nueva…</option>
+      </select>
+      {f.brandSel === "__nueva" && (
+        <input className="in" style={{ marginTop: 6 }} placeholder="Nombre de la marca nueva" value={f.brandNew}
+          onChange={(e) => { setF({ ...f, brandNew: e.target.value }); setErr(""); }} />
+      )}
+
+      <div style={{ marginTop: 8 }}>
+        <PhotoField value={f.photo} onPick={(d) => setF({ ...f, photo: d })}
+          label={p.photo ? "Cambiar la foto" : "Añadir foto"} />
+        {p.photo && !f.photo && <p className="sub" style={{ fontSize: 10.5, marginTop: 4 }}>Si no eliges otra, se queda la foto actual.</p>}
+      </div>
+
+      {err && <p className="err" style={{ marginTop: 7 }}>{err}</p>}
+
+      <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+        <button className="btn btn-hi" style={{ flex: 1 }} disabled={busy} onClick={guardar}>
+          {busy ? <Loader2 size={14} className="animate-spin" /> : "Guardar cambios"}
+        </button>
+        <button className="btn" disabled={busy}
+          style={{ background: "var(--card)", border: "1px solid var(--line)", color: "var(--muted)" }}
+          onClick={() => setOpen(false)}>Cancelar</button>
+      </div>
+    </div>
+  );
+}
+
 function AjusteStock({ p, onAjustar }) {
   const [open, setOpen] = useState(false);
   const [delta, setDelta] = useState("");
@@ -853,7 +942,7 @@ function PhotoField({ value, onPick, label = "Añadir foto del producto" }) {
   );
 }
 
-function Stock({ clients, cf, products, allProducts, brands, photos, receiveStock, setPhoto, removeProduct, adjustStock }) {
+function Stock({ clients, cf, products, allProducts, brands, photos, receiveStock, setPhoto, removeProduct, adjustStock, editProduct }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [mode, setMode] = useState("existing");
@@ -938,6 +1027,7 @@ function Stock({ clients, cf, products, allProducts, brands, photos, receiveStoc
                 <PhotoField value={null} onPick={(d) => setPhoto(p.id, d)} label="Añadir foto" />
               </div>
             )}
+            <EditarProducto p={p} brands={brands} onEditar={editProduct} />
             <AjusteStock p={p} onAjustar={adjustStock} />
           </div>
         );
