@@ -300,4 +300,11 @@ export const db = {
     const { error } = await supabase.from('orders').update({ tracking: { carrier, number } }).eq('id', orderId);
     return error ? error.message : null;
   },
+
+  /* Mensaje de WhatsApp personalizado por cliente (lo edita gestión). Vacío =
+   * null = la app usa el mensaje por defecto. RLS: solo gestión puede escribir. */
+  async setClientMessage(clientId, text) {
+    const { error } = await supabase.from('clients').update({ wa_message: text }).eq('id', clientId);
+    return error ? error.message : null;
+  },
 };
