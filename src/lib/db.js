@@ -141,13 +141,14 @@ export const db = {
    * datos no le manda datos de otro cliente. */
   async loadAll() {
     try {
-      const [clients, profiles, products, orders, movements, brands] = await Promise.all([
+      const [clients, profiles, products, orders, movements, brands, recipients] = await Promise.all([
         supabase.from('clients').select('*').order('name'),
         supabase.from('profiles').select('id, username, name, role, client_id').order('name'),
         supabase.from('products').select('*').order('name'),
         supabase.from('orders').select('*').order('created_at', { ascending: false }),
         supabase.from('movements').select('*').order('created_at', { ascending: false }).limit(500),
         supabase.from('brands').select('*').order('name'),
+        supabase.from('recipients').select('*').order('name'),
       ]);
 
       return {
@@ -160,6 +161,10 @@ export const db = {
             brandId: p.brand_id,
           })),
           brands: rowsOrThrow(brands).map((b) => ({ ...b, clientId: b.client_id })),
+          // Ficha de destinatario (libreta). phoneNorm es la clave de identidad.
+          recipients: rowsOrThrow(recipients).map((r) => ({
+            ...r, clientId: r.client_id, phoneNorm: r.phone_norm, lastOrderAt: r.last_order_at,
+          })),
           orders: rowsOrThrow(orders).map((o) => ({
             ...o, clientId: o.client_id, createdAt: o.created_at,
             // numeric puede llegar como texto: lo pasamos a número aquí y no
