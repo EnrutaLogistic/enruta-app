@@ -15,7 +15,7 @@ import {
   Package, ClipboardList, Plus, Minus, Trash2, AlertTriangle,
   Box, ArrowDownToLine, CheckCircle2, Loader2, LogOut, Users, Building2,
   Lock, User as UserIcon, History, MapPin, X, Camera, ShieldAlert, Search, Tag,
-  Bell, BellOff, Euro, TriangleAlert, Download, Ban, SlidersHorizontal, Pencil
+  Bell, BellOff, Euro, TriangleAlert, Download, Ban, SlidersHorizontal, Pencil, MessageCircle
 } from "lucide-react";
 import { db, auth, CONFIG_OK, escucharCambios } from "./lib/db.js";
 import { push } from "./lib/push.js";
@@ -70,6 +70,29 @@ const fmtEur = (v) =>
 
 const fmtDate = (iso) =>
   new Date(iso).toLocaleDateString("es-ES", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+
+/* ---- WhatsApp: enlace wa.me (texto, gratis). El número necesita prefijo de
+ * país sin signos; el mensaje va codificado. La línea del seguimiento se
+ * añade sola si el pedido ya lo tiene. El cliente lo manda desde su móvil. ---- */
+const WA_DEFAULT = "¡Hola {nombre}! 🙌 Gracias por tu compra en {marca}. Tu pedido ya va en camino. ¡Gracias por confiar en nosotros! 💛";
+
+const waPhone = (p) => {
+  const d = (p || "").replace(/\D/g, "");
+  if (!d) return "";
+  if (d.startsWith("00")) return d.slice(2);
+  if (d.length === 9) return "34" + d;   // móvil español sin prefijo
+  return d;
+};
+
+const waHref = (o, marca, template) => {
+  const ph = waPhone(o.recipient?.phone);
+  if (!ph) return undefined;
+  let txt = (template && template.trim() ? template : WA_DEFAULT)
+    .replace(/\{nombre\}/g, o.recipient?.name || "")
+    .replace(/\{marca\}/g, marca || "");
+  if (o.tracking?.number) txt += `\nSeguimiento: ${o.tracking.carrier} ${o.tracking.number}`;
+  return `https://wa.me/${ph}?text=${encodeURIComponent(txt)}`;
+};
 
 /* ========================= IMÁGENES ========================= */
 /* Se comprimen en el móvil antes de subirlas: ~20 KB por foto. */
@@ -179,6 +202,7 @@ export default function App() {
   const editProduct  = (args) => run(() => db.editProduct(args), true);
   const removeProduct = (id) => run(() => db.removeProduct(id));
   const setTracking  = (id, c, n) => run(() => db.setTracking(id, c, n));
+  const setClientMessage = (id, text) => run(() => db.setClientMessage(id, text), true);
 
   const setStatus = (orderId, estado, nota) => run(() => db.setStatus(orderId, estado, nota), true);
   const cancelOrder = (orderId, nota) => run(() => db.cancelOrder(orderId, nota), true);
@@ -260,6 +284,7 @@ export default function App() {
           receiveStock={receiveStock} setPhoto={setPhoto} removeProduct={removeProduct}
           setStatus={setStatus} setTracking={setTracking}
           cancelOrder={cancelOrder} adjustStock={adjustStock}
+          editProduct={editProduct} setClientMessage={setClientMessage}
         />
       ) : !session.clientId ? (
         <Empty icon={<Building2 size={30} />} title="Cuenta sin asignar"
@@ -268,6 +293,7 @@ export default function App() {
         <Cliente
           products={state.products} orders={state.orders} photos={photos}
           brands={state.brands} movements={state.movements} recipients={state.recipients}
+          client={state.clients.find((c) => c.id === session.clientId)}
           onCreateOrder={createOrder} onCancel={cancelOrder}
         />
       )}
@@ -395,7 +421,7 @@ function Gestion(props) {
           setPhoto={props.setPhoto} removeProduct={props.removeProduct}
           adjustStock={props.adjustStock} editProduct={props.editProduct} />}
         {tab === "historial" && <Historial movements={movements.filter(byClient)} clients={clients} />}
-        {tab === "clientes" && <Clientes clients={clients} onAdd={props.addClient} />}
+        {tab === "clientes" && <Clientes clients={clients} onAdd={props.addClient} onSetMessage={props.setClientMessage} />}
         {tab === "usuarios" && <Usuarios users={users} clients={clients} onAdd={props.addUser}
           onRemove={props.removeUser} estado={{ clients, products, brands, orders, movements }} />}
       </div>
@@ -1130,20 +1156,65 @@ function Historial({ movements, clients }) {
   ))}</div>;
 }
 
-function Clientes({ clients, onAdd }) {
+function Clientes({ clients, onAdd, onSetMessage }) {
   const [name, setName] = useState("");
   return (
     <div>
       {clients.length ? clients.map((c) => (
-        <div key={c.id} className="card" style={{ padding: "11px 13px", display: "flex", alignItems: "center", gap: 8 }}>
-          <Building2 size={14} style={{ color: "var(--muted)" }} />
-          <span style={{ fontSize: 14, fontWeight: 500 }}>{c.name}</span>
-        </div>
+        <ClienteCard key={c.id} c={c} onSetMessage={onSetMessage} />
       )) : <Empty icon={<Building2 size={30} />} title="Sin clientes" desc="Da de alta al primero para empezar a operar." />}
       <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
         <input className="in" placeholder="Nombre del cliente" value={name} onChange={(e) => setName(e.target.value)} />
         <button className="btn btn-hi" onClick={() => { if (name.trim()) { onAdd(name.trim()); setName(""); } }}>Añadir</button>
       </div>
+    </div>
+  );
+}
+
+/* Ficha del cliente con su mensaje de WhatsApp editable. Vacío = mensaje por
+ * defecto. Lo edita gestión; el cliente solo pulsa el botón de enviar. */
+function ClienteCard({ c, onSetMessage }) {
+  const [open, setOpen] = useState(false);
+  const [msg, setMsg] = useState(c.wa_message || "");
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+
+  const guardar = async () => {
+    setBusy(true);
+    const e = await onSetMessage(c.id, msg.trim() || null);
+    setBusy(false);
+    if (!e) { setSaved(true); setTimeout(() => setSaved(false), 2500); }
+  };
+
+  return (
+    <div className="card" style={{ padding: "11px 13px" }}>
+      <div className="row">
+        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+          <Building2 size={14} style={{ color: "var(--muted)", flex: "none" }} />
+          <span style={{ fontSize: 14, fontWeight: 500 }}>{c.name}</span>
+        </div>
+        <button className="btn btn-out mini" onClick={() => { setMsg(c.wa_message || ""); setOpen((v) => !v); }}>
+          <MessageCircle size={12} /> Mensaje WhatsApp
+        </button>
+      </div>
+      {open && (
+        <div style={{ marginTop: 9, paddingTop: 9, borderTop: "1px solid var(--line-soft)" }}>
+          <p className="sub" style={{ fontSize: 11, marginBottom: 6 }}>
+            Mensaje que este cliente enviará por WhatsApp al avisar del envío. Puedes usar
+            <span className="mono"> {"{nombre}"}</span> (el destinatario) y <span className="mono">{"{marca}"}</span>.
+            La línea del seguimiento se añade sola.
+          </p>
+          <textarea className="ta" rows={3} value={msg}
+            onChange={(e) => setMsg(e.target.value)} placeholder={WA_DEFAULT} />
+          <div style={{ display: "flex", gap: 8, marginTop: 6, alignItems: "center", flexWrap: "wrap" }}>
+            <button className="btn btn-hi mini" onClick={guardar} disabled={busy}>
+              {busy ? <Loader2 size={12} className="animate-spin" /> : "Guardar mensaje"}
+            </button>
+            {saved && <span className="sub" style={{ color: "var(--ok)", fontSize: 12 }}>Guardado</span>}
+            {!msg.trim() && <span className="sub" style={{ fontSize: 11 }}>Vacío = se usa el mensaje por defecto.</span>}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1319,7 +1390,7 @@ function Usuarios({ users, clients, onAdd, onRemove, estado }) {
 
 /* ========================= CLIENTE ========================= */
 
-function Cliente({ products, orders, photos, brands, movements, recipients, onCreateOrder, onCancel }) {
+function Cliente({ products, orders, photos, brands, movements, recipients, client, onCreateOrder, onCancel }) {
   const [tab, setTab] = useState("nuevo");
   const bajos = products.filter(esBajo).length;
   return (
@@ -1334,7 +1405,7 @@ function Cliente({ products, orders, photos, brands, movements, recipients, onCr
       </div>
       <div className="wrap">
         {tab === "nuevo" && <NuevoPedido products={products} photos={photos} brands={brands} recipients={recipients} onCreateOrder={onCreateOrder} />}
-        {tab === "pedidos" && <MisPedidos orders={orders} photos={photos} onCancel={onCancel} />}
+        {tab === "pedidos" && <MisPedidos orders={orders} photos={photos} onCancel={onCancel} marca={client?.name} waTemplate={client?.wa_message} />}
         {tab === "stock" && <MiStock products={products} photos={photos} brands={brands} />}
         {tab === "historial" && <MiHistorial movements={movements} />}
       </div>
@@ -1523,7 +1594,7 @@ function NuevoPedido({ products, photos, brands, recipients, onCreateOrder }) {
   );
 }
 
-function MisPedidos({ orders, photos, onCancel }) {
+function MisPedidos({ orders, photos, onCancel, marca, waTemplate }) {
   const [q, setQ] = useState("");
   const [estado, setEstado] = useState("abiertos");
 
@@ -1587,6 +1658,15 @@ function MisPedidos({ orders, photos, onCancel }) {
             <div className="chip">Sin número de seguimiento todavía</div>
           )}
         </div>
+      )}
+
+      {/* Avisar al destinatario por WhatsApp (lo envía el cliente desde su
+          móvil). Aparece cuando el pedido está listo o entregado y hay teléfono. */}
+      {["listo", "entregado"].includes(o.status) && !!waPhone(o.recipient?.phone) && (
+        <a className="btn btn-w" href={waHref(o, marca, waTemplate)} target="_blank" rel="noopener noreferrer"
+          style={{ marginTop: 8, background: "#25D366", color: "#0b2e13", textDecoration: "none" }}>
+          <MessageCircle size={15} /> Avisar por WhatsApp
+        </a>
       )}
 
       {o.status === "anulado" && o.cancelNote && (
