@@ -15,7 +15,7 @@ import {
   Package, ClipboardList, Plus, Minus, Trash2, AlertTriangle,
   Box, ArrowDownToLine, CheckCircle2, Loader2, LogOut, Users, Building2,
   Lock, User as UserIcon, History, MapPin, X, Camera, ShieldAlert, Search, Tag,
-  Bell, BellOff, Euro, TriangleAlert, Download, Ban, SlidersHorizontal, Pencil, MessageCircle
+  Bell, BellOff, Euro, TriangleAlert, Download, Ban, SlidersHorizontal, Pencil, MessageCircle, RefreshCw
 } from "lucide-react";
 import { db, auth, CONFIG_OK, escucharCambios } from "./lib/db.js";
 import { push } from "./lib/push.js";
@@ -92,6 +92,17 @@ const waHref = (o, marca, template) => {
     .replace(/\{marca\}/g, marca || "");
   if (o.tracking?.number) txt += `\nSeguimiento: ${o.tracking.carrier} ${o.tracking.number}`;
   return `https://wa.me/${ph}?text=${encodeURIComponent(txt)}`;
+};
+
+/* Recompra: segundo mensaje y utilidades. {productos} = lo que compró. */
+const WA_REORDER_DEFAULT = "¡Hola {nombre}! Soy de {marca} 😊 Hace un tiempo te enviamos {productos}. ¿Qué tal te ha ido? ¿Te queda o te preparo una reposición? También puedo mandarte cualquier otro producto que necesites 💛";
+
+const fillTpl = (tpl, map) =>
+  Object.entries(map).reduce((acc, [k, v]) => acc.replace(new RegExp("\\{" + k + "\\}", "g"), v || ""), tpl);
+
+const waLink = (phone, text) => {
+  const ph = waPhone(phone);
+  return ph ? `https://wa.me/${ph}?text=${encodeURIComponent(text)}` : undefined;
 };
 
 /* ========================= IMÁGENES ========================= */
@@ -203,6 +214,8 @@ export default function App() {
   const removeProduct = (id) => run(() => db.removeProduct(id));
   const setTracking  = (id, c, n) => run(() => db.setTracking(id, c, n));
   const setClientMessage = (id, text) => run(() => db.setClientMessage(id, text), true);
+  const setClientReorder = (id, text) => run(() => db.setClientReorder(id, text), true);
+  const markContacted = (id) => run(() => db.markContacted(id), true);
 
   const setStatus = (orderId, estado, nota) => run(() => db.setStatus(orderId, estado, nota), true);
   const cancelOrder = (orderId, nota) => run(() => db.cancelOrder(orderId, nota), true);
@@ -284,7 +297,7 @@ export default function App() {
           receiveStock={receiveStock} setPhoto={setPhoto} removeProduct={removeProduct}
           setStatus={setStatus} setTracking={setTracking}
           cancelOrder={cancelOrder} adjustStock={adjustStock}
-          editProduct={editProduct} setClientMessage={setClientMessage}
+          editProduct={editProduct} setClientMessage={setClientMessage} setClientReorder={setClientReorder}
         />
       ) : !session.clientId ? (
         <Empty icon={<Building2 size={30} />} title="Cuenta sin asignar"
@@ -294,7 +307,7 @@ export default function App() {
           products={state.products} orders={state.orders} photos={photos}
           brands={state.brands} movements={state.movements} recipients={state.recipients}
           client={state.clients.find((c) => c.id === session.clientId)}
-          onCreateOrder={createOrder} onCancel={cancelOrder}
+          onCreateOrder={createOrder} onCancel={cancelOrder} onContacted={markContacted}
         />
       )}
     </>
@@ -421,7 +434,7 @@ function Gestion(props) {
           setPhoto={props.setPhoto} removeProduct={props.removeProduct}
           adjustStock={props.adjustStock} editProduct={props.editProduct} />}
         {tab === "historial" && <Historial movements={movements.filter(byClient)} clients={clients} />}
-        {tab === "clientes" && <Clientes clients={clients} onAdd={props.addClient} onSetMessage={props.setClientMessage} />}
+        {tab === "clientes" && <Clientes clients={clients} onAdd={props.addClient} onSetMessage={props.setClientMessage} onSetReorder={props.setClientReorder} />}
         {tab === "usuarios" && <Usuarios users={users} clients={clients} onAdd={props.addUser}
           onRemove={props.removeUser} estado={{ clients, products, brands, orders, movements }} />}
       </div>
@@ -1156,12 +1169,12 @@ function Historial({ movements, clients }) {
   ))}</div>;
 }
 
-function Clientes({ clients, onAdd, onSetMessage }) {
+function Clientes({ clients, onAdd, onSetMessage, onSetReorder }) {
   const [name, setName] = useState("");
   return (
     <div>
       {clients.length ? clients.map((c) => (
-        <ClienteCard key={c.id} c={c} onSetMessage={onSetMessage} />
+        <ClienteCard key={c.id} c={c} onSetMessage={onSetMessage} onSetReorder={onSetReorder} />
       )) : <Empty icon={<Building2 size={30} />} title="Sin clientes" desc="Da de alta al primero para empezar a operar." />}
       <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
         <input className="in" placeholder="Nombre del cliente" value={name} onChange={(e) => setName(e.target.value)} />
@@ -1173,19 +1186,8 @@ function Clientes({ clients, onAdd, onSetMessage }) {
 
 /* Ficha del cliente con su mensaje de WhatsApp editable. Vacío = mensaje por
  * defecto. Lo edita gestión; el cliente solo pulsa el botón de enviar. */
-function ClienteCard({ c, onSetMessage }) {
+function ClienteCard({ c, onSetMessage, onSetReorder }) {
   const [open, setOpen] = useState(false);
-  const [msg, setMsg] = useState(c.wa_message || "");
-  const [busy, setBusy] = useState(false);
-  const [saved, setSaved] = useState(false);
-
-  const guardar = async () => {
-    setBusy(true);
-    const e = await onSetMessage(c.id, msg.trim() || null);
-    setBusy(false);
-    if (!e) { setSaved(true); setTimeout(() => setSaved(false), 2500); }
-  };
-
   return (
     <div className="card" style={{ padding: "11px 13px" }}>
       <div className="row">
@@ -1193,28 +1195,52 @@ function ClienteCard({ c, onSetMessage }) {
           <Building2 size={14} style={{ color: "var(--muted)", flex: "none" }} />
           <span style={{ fontSize: 14, fontWeight: 500 }}>{c.name}</span>
         </div>
-        <button className="btn btn-out mini" onClick={() => { setMsg(c.wa_message || ""); setOpen((v) => !v); }}>
-          <MessageCircle size={12} /> Mensaje WhatsApp
+        <button className="btn btn-out mini" onClick={() => setOpen((v) => !v)}>
+          <MessageCircle size={12} /> Mensajes
         </button>
       </div>
       {open && (
         <div style={{ marginTop: 9, paddingTop: 9, borderTop: "1px solid var(--line-soft)" }}>
-          <p className="sub" style={{ fontSize: 11, marginBottom: 6 }}>
-            Mensaje que este cliente enviará por WhatsApp al avisar del envío. Puedes usar
-            <span className="mono"> {"{nombre}"}</span> (el destinatario) y <span className="mono">{"{marca}"}</span>.
-            La línea del seguimiento se añade sola.
-          </p>
-          <textarea className="ta" rows={3} value={msg}
-            onChange={(e) => setMsg(e.target.value)} placeholder={WA_DEFAULT} />
-          <div style={{ display: "flex", gap: 8, marginTop: 6, alignItems: "center", flexWrap: "wrap" }}>
-            <button className="btn btn-hi mini" onClick={guardar} disabled={busy}>
-              {busy ? <Loader2 size={12} className="animate-spin" /> : "Guardar mensaje"}
-            </button>
-            {saved && <span className="sub" style={{ color: "var(--ok)", fontSize: 12 }}>Guardado</span>}
-            {!msg.trim() && <span className="sub" style={{ fontSize: 11 }}>Vacío = se usa el mensaje por defecto.</span>}
-          </div>
+          <MensajeEditor
+            titulo="Aviso de envío (al marcar el pedido listo)"
+            ayuda={<>Usa <span className="mono">{"{nombre}"}</span> y <span className="mono">{"{marca}"}</span>. La línea del seguimiento se añade sola.</>}
+            inicial={c.wa_message} placeholder={WA_DEFAULT}
+            onGuardar={(t) => onSetMessage(c.id, t)} />
+          <div style={{ height: 14 }} />
+          <MensajeEditor
+            titulo="Recompra (¿qué tal te fue? ¿repones?)"
+            ayuda={<>Usa <span className="mono">{"{nombre}"}</span>, <span className="mono">{"{marca}"}</span> y <span className="mono">{"{productos}"}</span> (lo que compró).</>}
+            inicial={c.wa_reorder_message} placeholder={WA_REORDER_DEFAULT}
+            onGuardar={(t) => onSetReorder(c.id, t)} />
         </div>
       )}
+    </div>
+  );
+}
+
+/* Editor de un mensaje de WhatsApp (se usa para el de envío y el de recompra). */
+function MensajeEditor({ titulo, ayuda, inicial, placeholder, onGuardar }) {
+  const [msg, setMsg] = useState(inicial || "");
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const guardar = async () => {
+    setBusy(true);
+    const e = await onGuardar(msg.trim() || null);
+    setBusy(false);
+    if (!e) { setSaved(true); setTimeout(() => setSaved(false), 2500); }
+  };
+  return (
+    <div>
+      <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 3 }}>{titulo}</div>
+      <p className="sub" style={{ fontSize: 11, marginBottom: 6 }}>{ayuda}</p>
+      <textarea className="ta" rows={3} value={msg} onChange={(e) => setMsg(e.target.value)} placeholder={placeholder} />
+      <div style={{ display: "flex", gap: 8, marginTop: 6, alignItems: "center", flexWrap: "wrap" }}>
+        <button className="btn btn-hi mini" onClick={guardar} disabled={busy}>
+          {busy ? <Loader2 size={12} className="animate-spin" /> : "Guardar"}
+        </button>
+        {saved && <span className="sub" style={{ color: "var(--ok)", fontSize: 12 }}>Guardado</span>}
+        {!msg.trim() && <span className="sub" style={{ fontSize: 11 }}>Vacío = mensaje por defecto.</span>}
+      </div>
     </div>
   );
 }
@@ -1390,7 +1416,7 @@ function Usuarios({ users, clients, onAdd, onRemove, estado }) {
 
 /* ========================= CLIENTE ========================= */
 
-function Cliente({ products, orders, photos, brands, movements, recipients, client, onCreateOrder, onCancel }) {
+function Cliente({ products, orders, photos, brands, movements, recipients, client, onCreateOrder, onCancel, onContacted }) {
   const [tab, setTab] = useState("nuevo");
   const bajos = products.filter(esBajo).length;
   return (
@@ -1401,12 +1427,14 @@ function Cliente({ products, orders, photos, brands, movements, recipients, clie
           count={orders.filter(ABIERTO).length} />
         <Tab on={tab === "stock"} onClick={() => setTab("stock")} icon={<Package size={14} />} label="Mi stock"
           count={bajos} />
+        <Tab on={tab === "recompra"} onClick={() => setTab("recompra")} icon={<RefreshCw size={14} />} label="Recompra" />
         <Tab on={tab === "historial"} onClick={() => setTab("historial")} icon={<History size={14} />} label="Historial" />
       </div>
       <div className="wrap">
         {tab === "nuevo" && <NuevoPedido products={products} photos={photos} brands={brands} recipients={recipients} onCreateOrder={onCreateOrder} />}
         {tab === "pedidos" && <MisPedidos orders={orders} photos={photos} onCancel={onCancel} marca={client?.name} waTemplate={client?.wa_message} />}
         {tab === "stock" && <MiStock products={products} photos={photos} brands={brands} />}
+        {tab === "recompra" && <Recompra orders={orders} recipients={recipients} marca={client?.name} reorderTemplate={client?.wa_reorder_message} onContacted={onContacted} />}
         {tab === "historial" && <MiHistorial movements={movements} />}
       </div>
     </>
@@ -1590,6 +1618,85 @@ function NuevoPedido({ products, photos, brands, recipients, onCreateOrder }) {
                 : sent ? <><CheckCircle2 size={15} /> Pedido enviado</> : "Enviar pedido"}
         </button>
       </div>
+    </div>
+  );
+}
+
+/* Recompra: destinatarios cuyo ÚLTIMO pedido se entregó hace 1/2/3 meses y que
+ * no han vuelto a pedir desde entonces (si volvieron, cuenta su pedido nuevo y
+ * no salen). Para escribirles por WhatsApp y que repongan. */
+function Recompra({ orders, recipients, marca, reorderTemplate, onContacted }) {
+  const [bucket, setBucket] = useState("1");
+  const [busyId, setBusyId] = useState(null);
+  const BANDAS = { "1": [30, 60], "2": [60, 90], "3": [90, 120] };
+  const [lo, hi] = BANDAS[bucket];
+  const ahora = Date.now();
+  const dias = (iso) => Math.floor((ahora - new Date(iso).getTime()) / 86400000);
+
+  const recById = Object.fromEntries((recipients || []).map((r) => [r.id, r]));
+
+  const ultimoPorDest = {};
+  (orders || []).forEach((o) => {
+    if (!o.recipientId) return;
+    const prev = ultimoPorDest[o.recipientId];
+    if (!prev || new Date(o.createdAt) > new Date(prev.createdAt)) ultimoPorDest[o.recipientId] = o;
+  });
+
+  const lista = Object.values(ultimoPorDest)
+    .filter((o) => o.status === "entregado")
+    .map((o) => ({ o, r: recById[o.recipientId], d: dias(o.deliveredAt || o.createdAt) }))
+    .filter((x) => x.r && x.r.phone && x.d >= lo && x.d < hi)
+    .filter((x) => !x.r.lastContactedAt || dias(x.r.lastContactedAt) > 25)
+    .sort((a, b) => a.d - b.d);
+
+  const contactar = async (rid) => { setBusyId(rid); await onContacted(rid); setBusyId(null); };
+
+  return (
+    <div>
+      <h2 className="h2 disp">Recompra</h2>
+      <p className="sub" style={{ fontSize: 12, marginBottom: 10 }}>
+        Clientes a los que les toca reponer: recibieron su pedido hace un tiempo y no han
+        vuelto. Escríbeles y, al hacerlo, pulsa "Contactado" para que no vuelva a salir.
+      </p>
+
+      <div className="seg" style={{ marginBottom: 10 }}>
+        <button className={bucket === "1" ? "on" : ""} onClick={() => setBucket("1")}>Hace 1 mes</button>
+        <button className={bucket === "2" ? "on" : ""} onClick={() => setBucket("2")}>Hace 2 meses</button>
+        <button className={bucket === "3" ? "on" : ""} onClick={() => setBucket("3")}>Hace 3 meses</button>
+      </div>
+
+      {!lista.length ? (
+        <Empty icon={<RefreshCw size={30} />} title="Nadie por ahora"
+          desc="No hay destinatarios en esta franja pendientes de contactar." />
+      ) : lista.map(({ o, r, d }) => {
+        const productos = (o.items || []).map((i) => i.name).join(", ");
+        const texto = fillTpl(reorderTemplate && reorderTemplate.trim() ? reorderTemplate : WA_REORDER_DEFAULT,
+          { nombre: r.name, marca: marca, productos });
+        const href = waLink(r.phone, texto);
+        return (
+          <div key={r.id} className="card">
+            <div className="row">
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 14, fontWeight: 600 }}>{r.name}</div>
+                <div className="sub mono" style={{ fontSize: 11 }}>{r.phone}</div>
+              </div>
+              <span className="sub" style={{ fontSize: 11, flex: "none" }}>hace <span className="mono">{d}</span> días</span>
+            </div>
+            <div className="sub" style={{ fontSize: 12, marginTop: 6 }}>
+              <strong style={{ color: "var(--ink)" }}>Compró:</strong> {productos || "—"}
+            </div>
+            <div style={{ display: "flex", gap: 8, marginTop: 9, flexWrap: "wrap" }}>
+              <a className="btn" href={href} target="_blank" rel="noopener noreferrer"
+                style={{ flex: 1, minWidth: 150, background: "#25D366", color: "#0b2e13", textDecoration: "none" }}>
+                <MessageCircle size={15} /> Escribir por WhatsApp
+              </a>
+              <button className="btn btn-out" onClick={() => contactar(r.id)} disabled={busyId === r.id}>
+                {busyId === r.id ? <Loader2 size={14} className="animate-spin" /> : <><CheckCircle2 size={14} /> Contactado</>}
+              </button>
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }
