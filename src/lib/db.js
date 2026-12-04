@@ -163,10 +163,12 @@ export const db = {
           brands: rowsOrThrow(brands).map((b) => ({ ...b, clientId: b.client_id })),
           // Ficha de destinatario (libreta). phoneNorm es la clave de identidad.
           recipients: rowsOrThrow(recipients).map((r) => ({
-            ...r, clientId: r.client_id, phoneNorm: r.phone_norm, lastOrderAt: r.last_order_at,
+            ...r, clientId: r.client_id, phoneNorm: r.phone_norm,
+            lastOrderAt: r.last_order_at, lastContactedAt: r.last_contacted_at,
           })),
           orders: rowsOrThrow(orders).map((o) => ({
             ...o, clientId: o.client_id, createdAt: o.created_at,
+            recipientId: o.recipient_id, deliveredAt: o.delivered_at,
             // numeric puede llegar como texto: lo pasamos a número aquí y no
             // en cada sitio que lo pinte.
             cod: o.cod_amount == null ? null : Number(o.cod_amount),
@@ -305,6 +307,21 @@ export const db = {
    * null = la app usa el mensaje por defecto. RLS: solo gestión puede escribir. */
   async setClientMessage(clientId, text) {
     const { error } = await supabase.from('clients').update({ wa_message: text }).eq('id', clientId);
+    return error ? error.message : null;
+  },
+
+  /* Segundo mensaje de WhatsApp por cliente: el de recompra ("¿qué tal te fue?
+   * ¿repones?"). Vacío = la app usa el mensaje por defecto. Solo gestión. */
+  async setClientReorder(clientId, text) {
+    const { error } = await supabase.from('clients').update({ wa_reorder_message: text }).eq('id', clientId);
+    return error ? error.message : null;
+  },
+
+  /* Marca una ficha de destinatario como "ya contactado" (sella la fecha), para
+   * que no vuelva a salir en la lista de recompra un tiempo. El servidor valida
+   * que la ficha sea de quien llama (o gestión). */
+  async markContacted(recipientId) {
+    const { error } = await supabase.rpc('mark_recipient_contacted', { p_recipient: recipientId });
     return error ? error.message : null;
   },
 };
