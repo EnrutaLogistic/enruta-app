@@ -101,7 +101,7 @@ function compressImage(file) {
 /* ========================= APP ========================= */
 
 export default function App() {
-  const [state, setState] = useState({ clients: [], users: [], products: [], orders: [], movements: [], brands: [] });
+  const [state, setState] = useState({ clients: [], users: [], products: [], orders: [], movements: [], brands: [], recipients: [] });
   const [session, setSession] = useState(null);   // perfil del usuario
   const [booting, setBooting] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -267,7 +267,7 @@ export default function App() {
       ) : (
         <Cliente
           products={state.products} orders={state.orders} photos={photos}
-          brands={state.brands} movements={state.movements}
+          brands={state.brands} movements={state.movements} recipients={state.recipients}
           onCreateOrder={createOrder} onCancel={cancelOrder}
         />
       )}
@@ -1319,7 +1319,7 @@ function Usuarios({ users, clients, onAdd, onRemove, estado }) {
 
 /* ========================= CLIENTE ========================= */
 
-function Cliente({ products, orders, photos, brands, movements, onCreateOrder, onCancel }) {
+function Cliente({ products, orders, photos, brands, movements, recipients, onCreateOrder, onCancel }) {
   const [tab, setTab] = useState("nuevo");
   const bajos = products.filter(esBajo).length;
   return (
@@ -1333,7 +1333,7 @@ function Cliente({ products, orders, photos, brands, movements, onCreateOrder, o
         <Tab on={tab === "historial"} onClick={() => setTab("historial")} icon={<History size={14} />} label="Historial" />
       </div>
       <div className="wrap">
-        {tab === "nuevo" && <NuevoPedido products={products} photos={photos} brands={brands} onCreateOrder={onCreateOrder} />}
+        {tab === "nuevo" && <NuevoPedido products={products} photos={photos} brands={brands} recipients={recipients} onCreateOrder={onCreateOrder} />}
         {tab === "pedidos" && <MisPedidos orders={orders} photos={photos} onCancel={onCancel} />}
         {tab === "stock" && <MiStock products={products} photos={photos} brands={brands} />}
         {tab === "historial" && <MiHistorial movements={movements} />}
@@ -1342,7 +1342,7 @@ function Cliente({ products, orders, photos, brands, movements, onCreateOrder, o
   );
 }
 
-function NuevoPedido({ products, photos, brands, onCreateOrder }) {
+function NuevoPedido({ products, photos, brands, recipients, onCreateOrder }) {
   const [cart, setCart] = useState({});
   const [q, setQ] = useState("");
   const [brandF, setBrandF] = useState("all");
@@ -1354,6 +1354,7 @@ function NuevoPedido({ products, photos, brands, onCreateOrder }) {
   const [err, setErr] = useState("");
   const [sent, setSent] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [destQ, setDestQ] = useState("");
 
   if (!products.length) return <Empty icon={<Box size={30} />} title="Sin stock asignado" desc="Tu proveedor todavía no ha registrado productos para ti." />;
 
@@ -1392,6 +1393,16 @@ function NuevoPedido({ products, photos, brands, onCreateOrder }) {
   const visibles = filtrarProductos(products, brands, q, brandF);
   const marcaDe = (id) => brands.find((b) => b.id === id)?.name || "";
   const enCarrito = Object.keys(cart).length;
+
+  /* Sugerencias de destinatario: busca en la libreta por nombre o por teléfono
+   * (ignora prefijo y espacios). Al tocar una, rellena los datos de envío con
+   * los de la vez anterior, así el mismo destino se escribe siempre igual. */
+  const soloDigitos = (x) => (x || "").replace(/\D/g, "");
+  const dq = norm(destQ);
+  const dd = soloDigitos(destQ);
+  const sugeridos = (dq.length < 2 && dd.length < 3) ? [] : (recipients || [])
+    .filter((x) => (dq && norm(x.name).includes(dq)) || (dd && soloDigitos(x.phone).includes(dd)))
+    .slice(0, 6);
 
   return (
     <div>
@@ -1466,6 +1477,33 @@ function NuevoPedido({ products, photos, brands, onCreateOrder }) {
       )}
 
       <h2 className="h2 disp" style={{ marginTop: 20 }}>Datos de envío</h2>
+
+      {recipients && recipients.length > 0 && (
+        <div style={{ marginBottom: 8 }}>
+          <div style={{ position: "relative" }}>
+            <Search size={14} className="busc-icon" />
+            <input className="in busc" placeholder="Buscar destinatario guardado…"
+              value={destQ} onChange={(e) => setDestQ(e.target.value)} />
+            {destQ && <button className="busc-x" onClick={() => setDestQ("")} aria-label="Limpiar"><X size={13} /></button>}
+          </div>
+          {sugeridos.length > 0 && (
+            <div style={{ border: "1px solid var(--line)", borderRadius: 8, marginTop: 4, overflow: "hidden", background: "var(--card)" }}>
+              {sugeridos.map((x) => (
+                <button key={x.id} type="button"
+                  onClick={() => { setR({ name: x.name || "", address: x.address || "", city: x.city || "", zip: x.zip || "", phone: x.phone || "" }); setDestQ(""); setErr(""); }}
+                  style={{ display: "block", width: "100%", textAlign: "left", border: 0, borderBottom: "1px solid var(--line-soft)", background: "none", padding: "8px 10px", cursor: "pointer" }}>
+                  <div style={{ fontSize: 13, fontWeight: 600 }}>{x.name} <span className="sub mono" style={{ fontWeight: 400 }}>{x.phone}</span></div>
+                  <div className="sub" style={{ fontSize: 11 }}>{[x.address, x.city].filter(Boolean).join(" · ")}</div>
+                </button>
+              ))}
+            </div>
+          )}
+          {destQ && !sugeridos.length && (
+            <p className="sub" style={{ fontSize: 11, margin: "5px 0 0" }}>Sin coincidencias. Escribe los datos abajo y se guardará solo.</p>
+          )}
+        </div>
+      )}
+
       <div className="stack">
         <input className="in" placeholder="Destinatario" value={r.name} onChange={(e) => setR({ ...r, name: e.target.value })} />
         <input className="in" placeholder="Dirección" value={r.address} onChange={(e) => setR({ ...r, address: e.target.value })} />
